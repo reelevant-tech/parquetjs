@@ -184,6 +184,57 @@ describe('ParquetCodec::RLE', function () {
     assert.deepEqual(decoded, input);
   });
 
+  it('should round-trip negative repeated runs in signed 32-bit columns', function () {
+    const input = [-2, -2, -2, -2, -2, -2, -2, -2];
+    const encoded = parquet_codec_rle.encodeValues('INT32', input.slice(), {
+      bitWidth: 32,
+      disableEnvelope: true,
+    });
+
+    const decoded = parquet_codec_rle.decodeValues(
+      'INT32',
+      { buffer: encoded, offset: 0 },
+      input.length,
+      { disableEnvelope: true, bitWidth: 32 }
+    );
+
+    assert.deepEqual(decoded, input);
+  });
+
+  it('should round-trip negative bit-packed runs in signed 32-bit columns', function () {
+    const input = [-1, -2, -3, -4, -5, -6, -7, -8];
+    const encoded = parquet_codec_rle.encodeValues('INT32', input.slice(), {
+      bitWidth: 32,
+      disableEnvelope: true,
+    });
+
+    const decoded = parquet_codec_rle.decodeValues(
+      'INT32',
+      { buffer: encoded, offset: 0 },
+      input.length,
+      { disableEnvelope: true, bitWidth: 32 }
+    );
+
+    assert.deepEqual(decoded, input);
+  });
+
+  it('should round-trip negative repeated runs in signed 64-bit columns', function () {
+    const input = [-2, -2, -2, -2, -2, -2, -2, -2];
+    const encoded = parquet_codec_rle.encodeValues('INT64', input.slice(), {
+      bitWidth: 64,
+      disableEnvelope: true,
+    });
+
+    const decoded = parquet_codec_rle.decodeValues(
+      'INT64',
+      { buffer: encoded, offset: 0 },
+      input.length,
+      { disableEnvelope: true, bitWidth: 64 }
+    );
+
+    assert.deepEqual(decoded, input);
+  });
+
   it('should reject dictionary bit widths above 32', function () {
     assert.throws(
       () =>

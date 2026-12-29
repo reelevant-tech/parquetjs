@@ -31,8 +31,9 @@ function encodeRunRepeated(value: number, count: number, opts: { bitWidth: numbe
   // This is encoded LSB to MSB, so we pick off the least
   // significant byte and shift to get the next one.
   for (let i = 0; i < buf.length; ++i) {
-    buf.writeUInt8(remainingValue % 256, i);
-    remainingValue = Math.floor(remainingValue / 256);
+    const byteValue = ((remainingValue % 256) + 256) % 256;
+    buf.writeUInt8(byteValue, i);
+    remainingValue = Math.floor((remainingValue - byteValue) / 256);
   }
 
   return Buffer.concat([Buffer.from(varint.encode(count << 1)), buf]);
@@ -141,10 +142,24 @@ function decodeRunBitpacked(cursor: Cursor, count: number, opts: { bitWidth: num
   }
 
   const values = new Array(outputCount).fill(0);
-  for (let b = 0; b < opts.bitWidth * outputCount; ++b) {
-    if (cursor.buffer[cursor.offset + Math.floor(b / 8)] & (1 << b % 8)) {
-      values[Math.floor(b / opts.bitWidth)] += 2 ** (b % opts.bitWidth);
+  const signedWidth = opts.bitWidth === 32 || opts.bitWidth === 64;
+  for (let valueIndex = 0; valueIndex < outputCount; ++valueIndex) {
+    let value = 0;
+    let complement = 0;
+    let signBit = false;
+    for (let bitIndex = 0; bitIndex < opts.bitWidth; ++bitIndex) {
+      const bitPosition = valueIndex * opts.bitWidth + bitIndex;
+      const bitSet = !!(cursor.buffer[cursor.offset + Math.floor(bitPosition / 8)] & (1 << bitPosition % 8));
+      if (bitSet) {
+        value += 2 ** bitIndex;
+      } else {
+        complement += 2 ** bitIndex;
+      }
+      if (bitIndex === opts.bitWidth - 1) {
+        signBit = bitSet;
+      }
     }
+    values[valueIndex] = signedWidth && signBit ? -(complement + 1) : value;
   }
 
   cursor.offset += byteCount;
@@ -161,13 +176,25 @@ function decodeRunRepeated(cursor: Cursor, count: number, opts: { bitWidth: numb
     throw new Error('truncated repeated run');
   }
 
-  let value = 0;
+  const bytes = [];
   for (let i = 0; i < bytesNeededForFixedBitWidth; ++i) {
-    const byte = cursor.buffer[cursor.offset];
-    // Bytes are stored LSB to MSB, so we need to shift
-    // each new byte appropriately.
-    value += byte * 2 ** (i * 8);
+    bytes.push(cursor.buffer[cursor.offset]);
     cursor.offset += 1;
+  }
+
+  let value = 0;
+  const signedWidth = opts.bitWidth === 32 || opts.bitWidth === 64;
+  const signBitPosition = opts.bitWidth - 1;
+  const negative =
+    signedWidth && !!(bytes[Math.floor(signBitPosition / 8)] & (1 << signBitPosition % 8));
+  for (let i = 0; i < bytes.length; ++i) {
+    // Bytes are stored LSB to MSB. Decode the one's complement for negative
+    // two's-complement values so small negative integers remain exact.
+    const byte = negative ? bytes[i] ^ 0xff : bytes[i];
+    value += byte * 2 ** (i * 8);
+  }
+  if (negative) {
+    value = -(value + 1);
   }
 
   return new Array(Math.min(count, outputCount)).fill(value);
