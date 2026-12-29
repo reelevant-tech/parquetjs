@@ -5,17 +5,29 @@
 import varint from 'varint';
 import { Cursor } from './types';
 
-function encodeRunBitpacked(values: number[], opts: { bitWidth: number }) {
+type RleValue = number | bigint;
+
+interface RleOptions {
+  bitWidth: number;
+  disableEnvelope?: boolean;
+  unsigned?: boolean;
+  originalType?: string;
+}
+
+function encodeRunBitpacked(values: RleValue[], opts: RleOptions) {
   for (let i = 0; i < values.length % 8; i++) {
     values.push(0);
   }
 
+  const use32BitMath = opts.bitWidth <= 32;
+  const encodedValues = values.map((value) => (use32BitMath ? Number(value) : BigInt(value)));
   const buf = Buffer.alloc(Math.ceil(opts.bitWidth * (values.length / 8)));
   for (let b = 0; b < opts.bitWidth * values.length; ++b) {
-    const value = values[Math.floor(b / opts.bitWidth)];
+    const value = encodedValues[Math.floor(b / opts.bitWidth)];
     const bitIndex = b % opts.bitWidth;
-    const hasBit =
-      bitIndex < 32 ? (value & (1 << bitIndex)) !== 0 : Math.floor(value / 2 ** bitIndex) % 2 !== 0;
+    const hasBit = use32BitMath
+      ? ((value as number) & (1 << bitIndex)) !== 0
+      : (((value as bigint) >> BigInt(bitIndex)) & 1n) === 1n;
     if (hasBit) {
       buf[Math.floor(b / 8)] |= 1 << b % 8;
     }
@@ -24,32 +36,30 @@ function encodeRunBitpacked(values: number[], opts: { bitWidth: number }) {
   return Buffer.concat([Buffer.from(varint.encode(((values.length / 8) << 1) | 1)), buf]);
 }
 
-function encodeRunRepeated(value: number, count: number, opts: { bitWidth: number }) {
+function encodeRunRepeated(value: RleValue, count: number, opts: RleOptions) {
   const buf = Buffer.alloc(Math.ceil(opts.bitWidth / 8));
-  let remainingValue = value;
+  let remainingValue = BigInt(value);
 
-  // This is encoded LSB to MSB, so we pick off the least
-  // significant byte and shift to get the next one.
+  // Bytes are encoded LSB to MSB. BigInt shifts sign-extend negative values,
+  // giving their two's-complement low bits.
   for (let i = 0; i < buf.length; ++i) {
-    const byteValue = ((remainingValue % 256) + 256) % 256;
-    buf.writeUInt8(byteValue, i);
-    remainingValue = Math.floor((remainingValue - byteValue) / 256);
+    buf.writeUInt8(Number(remainingValue & 0xffn), i);
+    remainingValue >>= 8n;
   }
 
   return Buffer.concat([Buffer.from(varint.encode(count << 1)), buf]);
 }
 
-function unknownToParsedInt(value: string | number) {
+function unknownToParsedInt(value: string | number | bigint): RleValue {
   if (typeof value === 'string') {
-    return parseInt(value, 10);
-  } else {
-    return value;
+    return BigInt(value);
   }
+  return value;
 }
 
 export const encodeValues = function (
   type: string,
-  values: number[],
+  values: RleValue[],
   opts: { bitWidth: number; disableEnvelope?: boolean }
 ) {
   if (!('bitWidth' in opts)) {
@@ -68,7 +78,7 @@ export const encodeValues = function (
   }
 
   let buf = Buffer.alloc(0);
-  let run = [];
+  let run: RleValue[] = [];
   let repeats = 0;
 
   for (let i = 0; i < values.length; i++) {
@@ -120,7 +130,25 @@ function assertValidBitWidth(bitWidth: number) {
   }
 }
 
-function decodeRunBitpacked(cursor: Cursor, count: number, opts: { bitWidth: number }, outputCount = count) {
+function signedValue(unsignedValue: bigint, bitWidth: number, signed: boolean) {
+  if (!signed || bitWidth === 0) {
+    return unsignedValue;
+  }
+
+  const signBit = 1n << BigInt(bitWidth - 1);
+  if ((unsignedValue & signBit) === 0n) {
+    return unsignedValue;
+  }
+  return unsignedValue - (1n << BigInt(bitWidth));
+}
+
+function decodeRunBitpacked(
+  cursor: Cursor,
+  count: number,
+  opts: RleOptions,
+  outputCount = count,
+  signed = false
+) {
   if (!Number.isSafeInteger(count) || count < 0 || count % 8 !== 0) {
     throw new Error('invalid bit-packed run length');
   }
@@ -142,31 +170,34 @@ function decodeRunBitpacked(cursor: Cursor, count: number, opts: { bitWidth: num
   }
 
   const values = new Array(outputCount).fill(0);
-  const signedWidth = opts.bitWidth === 32 || opts.bitWidth === 64;
+  const use32BitMath = opts.bitWidth <= 32;
   for (let valueIndex = 0; valueIndex < outputCount; ++valueIndex) {
-    let value = 0;
-    let complement = 0;
-    let signBit = false;
+    let unsignedNumber = 0;
+    let unsignedBigInt = 0n;
     for (let bitIndex = 0; bitIndex < opts.bitWidth; ++bitIndex) {
       const bitPosition = valueIndex * opts.bitWidth + bitIndex;
-      const bitSet = !!(cursor.buffer[cursor.offset + Math.floor(bitPosition / 8)] & (1 << bitPosition % 8));
-      if (bitSet) {
-        value += 2 ** bitIndex;
-      } else {
-        complement += 2 ** bitIndex;
-      }
-      if (bitIndex === opts.bitWidth - 1) {
-        signBit = bitSet;
+      if (cursor.buffer[cursor.offset + Math.floor(bitPosition / 8)] & (1 << bitPosition % 8)) {
+        if (use32BitMath) {
+          unsignedNumber += 2 ** bitIndex;
+        } else {
+          unsignedBigInt |= 1n << BigInt(bitIndex);
+        }
       }
     }
-    values[valueIndex] = signedWidth && signBit ? -(complement + 1) : value;
+
+    if (use32BitMath) {
+      const signBit = 2 ** (opts.bitWidth - 1);
+      values[valueIndex] = signed && unsignedNumber >= signBit ? unsignedNumber - 2 ** opts.bitWidth : unsignedNumber;
+    } else {
+      values[valueIndex] = Number(signedValue(unsignedBigInt, opts.bitWidth, signed));
+    }
   }
 
   cursor.offset += byteCount;
   return values;
 }
 
-function decodeRunRepeated(cursor: Cursor, count: number, opts: { bitWidth: number }, outputCount = count) {
+function decodeRunRepeated(cursor: Cursor, count: number, opts: RleOptions, outputCount = count, signed = false) {
   if (!Number.isSafeInteger(count) || count < 0) {
     throw new Error('invalid repeated run length');
   }
@@ -176,35 +207,21 @@ function decodeRunRepeated(cursor: Cursor, count: number, opts: { bitWidth: numb
     throw new Error('truncated repeated run');
   }
 
-  const bytes = [];
+  let unsignedValue = 0n;
   for (let i = 0; i < bytesNeededForFixedBitWidth; ++i) {
-    bytes.push(cursor.buffer[cursor.offset]);
+    unsignedValue |= BigInt(cursor.buffer[cursor.offset]) << BigInt(i * 8);
     cursor.offset += 1;
   }
 
-  let value = 0;
-  const signedWidth = opts.bitWidth === 32 || opts.bitWidth === 64;
-  const signBitPosition = opts.bitWidth - 1;
-  const negative =
-    signedWidth && !!(bytes[Math.floor(signBitPosition / 8)] & (1 << signBitPosition % 8));
-  for (let i = 0; i < bytes.length; ++i) {
-    // Bytes are stored LSB to MSB. Decode the one's complement for negative
-    // two's-complement values so small negative integers remain exact.
-    const byte = negative ? bytes[i] ^ 0xff : bytes[i];
-    value += byte * 2 ** (i * 8);
-  }
-  if (negative) {
-    value = -(value + 1);
-  }
-
+  const value = Number(signedValue(unsignedValue, opts.bitWidth, signed));
   return new Array(Math.min(count, outputCount)).fill(value);
 }
 
 export const decodeValues = function (
-  _: string,
+  type: string,
   cursor: Cursor,
   count: number,
-  opts: { bitWidth: number; disableEnvelope?: boolean }
+  opts: RleOptions
 ) {
   if (!('bitWidth' in opts)) {
     throw new Error('bitWidth is required');
@@ -223,6 +240,9 @@ export const decodeValues = function (
   }
 
   const values = [];
+  const fullWidth = (type === 'INT32' && opts.bitWidth === 32) || (type === 'INT64' && opts.bitWidth === 64);
+  const unsignedLogicalType = opts.originalType?.startsWith('UINT_') === true;
+  const signed = !opts.unsigned && fullWidth && !unsignedLogicalType;
   let res;
 
   while (values.length < count) {
@@ -240,9 +260,9 @@ export const decodeValues = function (
     const bitpacked = header % 2 === 1;
     const runLength = (header - (bitpacked ? 1 : 0)) / 2;
     if (bitpacked) {
-      res = decodeRunBitpacked(cursor, runLength * 8, opts, outputCount);
+      res = decodeRunBitpacked(cursor, runLength * 8, opts, outputCount, signed);
     } else {
-      res = decodeRunRepeated(cursor, runLength, opts, outputCount);
+      res = decodeRunRepeated(cursor, runLength, opts, outputCount, signed);
     }
 
     for (let i = 0; i < res.length; i++) {

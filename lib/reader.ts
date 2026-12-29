@@ -1101,6 +1101,7 @@ async function decodeDataPage(cursor: Cursor, header: parquet_thrift.PageHeader,
   if (opts.rLevelMax! > 0) {
     rLevels = decodeValues(PARQUET_RDLVL_TYPE, rLevelEncoding as ParquetCodec, valuesBufCursor, valueCount, {
       bitWidth: parquet_util.getBitWidth(opts.rLevelMax!),
+      unsigned: true,
     });
   } else {
     rLevels.fill(0);
@@ -1113,6 +1114,7 @@ async function decodeDataPage(cursor: Cursor, header: parquet_thrift.PageHeader,
   if (opts.dLevelMax! > 0) {
     dLevels = decodeValues(PARQUET_RDLVL_TYPE, dLevelEncoding as ParquetCodec, valuesBufCursor, valueCount, {
       bitWidth: parquet_util.getBitWidth(opts.dLevelMax!),
+      unsigned: true,
     });
   } else {
     dLevels.fill(0);
@@ -1179,6 +1181,7 @@ async function decodeDataPageV2(cursor: Cursor, header: parquet_thrift.PageHeade
     rLevels = decodeValues(PARQUET_RDLVL_TYPE, PARQUET_RDLVL_ENCODING, cursor, valueCount, {
       bitWidth: parquet_util.getBitWidth(opts.rLevelMax!),
       disableEnvelope: true,
+      unsigned: true,
     });
   } else {
     rLevels.fill(0);
@@ -1190,6 +1193,7 @@ async function decodeDataPageV2(cursor: Cursor, header: parquet_thrift.PageHeade
     dLevels = decodeValues(PARQUET_RDLVL_TYPE, PARQUET_RDLVL_ENCODING, cursor, valueCount, {
       bitWidth: parquet_util.getBitWidth(opts.dLevelMax!),
       disableEnvelope: true,
+      unsigned: true,
     });
   } else {
     dLevels.fill(0);

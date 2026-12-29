@@ -235,6 +235,74 @@ describe('ParquetCodec::RLE', function () {
     assert.deepEqual(decoded, input);
   });
 
+  it('should round-trip unsigned 64-bit repeated runs with the top bit set', function () {
+    const input = new Array(8).fill(2 ** 63);
+    const encoded = parquet_codec_rle.encodeValues('INT64', input.slice(), {
+      bitWidth: 64,
+      disableEnvelope: true,
+    });
+
+    const decoded = parquet_codec_rle.decodeValues(
+      'INT64',
+      { buffer: encoded, offset: 0 },
+      input.length,
+      { disableEnvelope: true, bitWidth: 64, originalType: 'UINT_64' }
+    );
+
+    assert.deepEqual(decoded, input);
+  });
+
+  it('should round-trip unsigned 64-bit bit-packed runs with the top bit set', function () {
+    const input = Array.from({ length: 8 }, (_, i) => 2 ** 63 + i * 16);
+    const encoded = parquet_codec_rle.encodeValues('INT64', input.slice(), {
+      bitWidth: 64,
+      disableEnvelope: true,
+    });
+
+    const decoded = parquet_codec_rle.decodeValues(
+      'INT64',
+      { buffer: encoded, offset: 0 },
+      input.length,
+      { disableEnvelope: true, bitWidth: 64, originalType: 'UINT_64' }
+    );
+
+    assert.deepEqual(decoded, input);
+  });
+
+  it('should round-trip exactly representable negative 64-bit repeated runs', function () {
+    const input = new Array(8).fill(-(2 ** 60));
+    const encoded = parquet_codec_rle.encodeValues('INT64', input.slice(), {
+      bitWidth: 64,
+      disableEnvelope: true,
+    });
+
+    const decoded = parquet_codec_rle.decodeValues(
+      'INT64',
+      { buffer: encoded, offset: 0 },
+      input.length,
+      { disableEnvelope: true, bitWidth: 64 }
+    );
+
+    assert.deepEqual(decoded, input);
+  });
+
+  it('should round-trip exactly representable negative 64-bit bit-packed runs', function () {
+    const input = Array.from({ length: 8 }, (_, i) => -(2 ** (60 - i)));
+    const encoded = parquet_codec_rle.encodeValues('INT64', input.slice(), {
+      bitWidth: 64,
+      disableEnvelope: true,
+    });
+
+    const decoded = parquet_codec_rle.decodeValues(
+      'INT64',
+      { buffer: encoded, offset: 0 },
+      input.length,
+      { disableEnvelope: true, bitWidth: 64 }
+    );
+
+    assert.deepEqual(decoded, input);
+  });
+
   it('should reject dictionary bit widths above 32', function () {
     assert.throws(
       () =>

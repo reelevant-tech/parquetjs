@@ -6,6 +6,7 @@ export interface Options {
   typeLength: number;
   bitWidth: number;
   disableEnvelope?: boolean;
+  unsigned?: boolean;
   primitiveType?: PrimitiveType;
   originalType?: OriginalType;
   logicalType?: LogicalType;
