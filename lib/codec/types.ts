@@ -6,6 +6,7 @@ export interface Options {
   typeLength: number;
   bitWidth: number;
   disableEnvelope?: boolean;
+  unsigned?: boolean;
   primitiveType?: PrimitiveType;
   originalType?: OriginalType;
   logicalType?: LogicalType;
@@ -23,6 +24,8 @@ export interface Options {
   precision?: number;
   scale?: number;
   treatInt96AsTimestamp?: boolean;
+  maxPageSize?: number;
+  maxPageValues?: number;
 }
 
 export interface Cursor {

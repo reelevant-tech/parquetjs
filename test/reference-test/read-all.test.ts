@@ -36,6 +36,7 @@ export const unsupported = [
   'map_no_value.parquet',
   'nested_structs.rust.parquet', // ZSTD unsupported
   'non_hadoop_lz4_compressed.parquet', // ZSTD unsupported
+  'nation.dict-malformed.parquet', // malformed page sizes are rejected; covered by security.test.ts
   'old_list_structure.parquet',
   'page_v2_empty_compressed.parquet',
   'repeated_primitive_no_list.parquet',

@@ -207,7 +207,7 @@ export const materializeRecords = function (
         value = parquet_types.fromPrimitive(field.originalType || field.primitiveType, values.next().value, field);
       }
 
-      records[rLevels[0] - 1] = records[rLevels[0] - 1] || {};
+      records[rLevels[0] - 1] = records[rLevels[0] - 1] || Object.create(null);
 
       materializeRecordField(
         records[rLevels[0] - 1] as Record<string, unknown>,
@@ -222,6 +222,15 @@ export const materializeRecords = function (
   return records;
 };
 
+function setRecordValue(record: Record<string, unknown>, name: string, value: unknown) {
+  Object.defineProperty(record, name, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+}
+
 function materializeRecordField(
   record: Record<string, unknown>,
   branch: ParquetField[],
@@ -233,32 +242,34 @@ function materializeRecordField(
 
   if (dLevel < node.dLevelMax) {
     // This ensures that nulls are correctly processed
-    record[node.name] = value;
+    setRecordValue(record, node.name, value);
     return;
   }
 
   if (branch.length > 1) {
     if (node.repetitionType === 'REPEATED') {
-      if (!(node.name in record)) {
-        record[node.name] = [];
+      if (!Object.prototype.hasOwnProperty.call(record, node.name)) {
+        setRecordValue(record, node.name, []);
       }
       const recordValue = record[node.name] as Record<string, unknown>[];
 
       while (recordValue.length < rLevels[0] + 1) {
-        recordValue.push({});
+        recordValue.push(Object.create(null));
       }
 
       materializeRecordField(recordValue[rLevels[0]], branch.slice(1), rLevels.slice(1), dLevel, value);
     } else {
-      record[node.name] = record[node.name] || {};
+      if (!Object.prototype.hasOwnProperty.call(record, node.name) || !record[node.name]) {
+        setRecordValue(record, node.name, Object.create(null));
+      }
 
       const recordValue = record[node.name] as Record<string, unknown>;
       materializeRecordField(recordValue, branch.slice(1), rLevels, dLevel, value);
     }
   } else {
     if (node.repetitionType === 'REPEATED') {
-      if (!(node.name in record)) {
-        record[node.name] = [];
+      if (!Object.prototype.hasOwnProperty.call(record, node.name)) {
+        setRecordValue(record, node.name, []);
       }
       const recordValue = record[node.name] as (Record<string, unknown> | null)[];
 
@@ -268,7 +279,7 @@ function materializeRecordField(
 
       recordValue[rLevels[0]] = value;
     } else {
-      record[node.name] = value;
+      setRecordValue(record, node.name, value);
     }
   }
 }

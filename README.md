@@ -235,6 +235,17 @@ columns should be read from disk. For example:
 let cursor = reader.getCursor(['name', 'price']);
 ```
 
+Readers bound allocations derived from file metadata. By default a page may declare
+at most 64 MiB of uncompressed data and 1,000,000 values. Applications that need
+larger pages can override these limits when opening the reader:
+
+```js
+let reader = await parquet.ParquetReader.openFile('fruits.parquet', {
+  maxPageSize: 128 * 1024 * 1024,
+  maxPageValues: 2_000_000,
+});
+```
+
 It is important that you call close() after you are finished reading the file to
 avoid leaking file descriptors.
 

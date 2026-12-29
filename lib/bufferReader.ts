@@ -10,6 +10,8 @@ export interface BufferReaderOptions {
   metadata?: FileMetaDataExt;
   rawStatistics?: Statistics;
   treatInt96AsTimestamp?: boolean;
+  maxPageSize?: number;
+  maxPageValues?: number;
 }
 
 interface BufferReaderQueueRow {

@@ -78,7 +78,7 @@ export async function compress(input: Uint8Array): Promise<Uint8Array> {
   return mergeUint8Arrays(outputs, outputLength);
 }
 
-export async function inflate(input: Uint8Array): Promise<Uint8Array> {
+export async function inflate(input: Uint8Array, maxOutputLength?: number): Promise<Uint8Array> {
   // Get a stream for your input:
   const inputStream = new ReadableStream({
     start(controller) {
@@ -89,6 +89,7 @@ export async function inflate(input: Uint8Array): Promise<Uint8Array> {
 
   const brotli = await brotliPromise;
   const decompressStream = new brotli.DecompressStream();
+  let producedLength = 0;
   const decompressionStream = new TransformStream({
     transform(chunk, controller) {
       let resultCode;
@@ -100,6 +101,10 @@ export async function inflate(input: Uint8Array): Promise<Uint8Array> {
       do {
         const inputChunk = chunk.slice(inputOffset);
         const result = decompressStream.decompress(inputChunk, OUTPUT_SIZE);
+        producedLength += result.buf.length;
+        if (maxOutputLength !== undefined && producedLength > maxOutputLength) {
+          throw new Error('decompressed page size exceeds page metadata');
+        }
         controller.enqueue(result.buf);
         resultCode = result.code;
         inputOffset += result.input_offset;
@@ -119,8 +124,11 @@ export async function inflate(input: Uint8Array): Promise<Uint8Array> {
   let outputLength = 0;
   const outputStream = new WritableStream<Uint8Array>({
     write(chunk) {
-      outputs.push(chunk);
       outputLength += chunk.length;
+      if (maxOutputLength !== undefined && outputLength > maxOutputLength) {
+        throw new Error('decompressed page size exceeds page metadata');
+      }
+      outputs.push(chunk);
     },
   });
 
