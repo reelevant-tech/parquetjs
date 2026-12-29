@@ -235,6 +235,27 @@ describe('ParquetCodec::RLE', function () {
     assert.deepEqual(decoded, input);
   });
 
+  it('should round-trip negative INT64 values written with a 32-bit width', function () {
+    for (const input of [
+      [-2, -2, -2, -2, -2, -2, -2, -2],
+      [-1, -2, -3, -4, -5, -6, -7, -8],
+    ]) {
+      const encoded = parquet_codec_rle.encodeValues('INT64', input.slice(), {
+        bitWidth: 32,
+        disableEnvelope: true,
+      });
+
+      const decoded = parquet_codec_rle.decodeValues(
+        'INT64',
+        { buffer: encoded, offset: 0 },
+        input.length,
+        { disableEnvelope: true, bitWidth: 32 }
+      );
+
+      assert.deepEqual(decoded, input);
+    }
+  });
+
   it('should round-trip unsigned 64-bit repeated runs with the top bit set', function () {
     const input = new Array(8).fill(2 ** 63);
     const encoded = parquet_codec_rle.encodeValues('INT64', input.slice(), {

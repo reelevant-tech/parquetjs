@@ -240,7 +240,7 @@ export const decodeValues = function (
   }
 
   const values = [];
-  const fullWidth = (type === 'INT32' && opts.bitWidth === 32) || (type === 'INT64' && opts.bitWidth === 64);
+  const fullWidth = (type === 'INT32' || type === 'INT64') && (opts.bitWidth === 32 || opts.bitWidth === 64);
   const unsignedLogicalType = opts.originalType?.startsWith('UINT_') === true;
   const signed = !opts.unsigned && fullWidth && !unsignedLogicalType;
   let res;
