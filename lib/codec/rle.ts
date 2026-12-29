@@ -12,7 +12,11 @@ function encodeRunBitpacked(values: number[], opts: { bitWidth: number }) {
 
   const buf = Buffer.alloc(Math.ceil(opts.bitWidth * (values.length / 8)));
   for (let b = 0; b < opts.bitWidth * values.length; ++b) {
-    if ((values[Math.floor(b / opts.bitWidth)] & (1 << b % opts.bitWidth)) > 0) {
+    const value = values[Math.floor(b / opts.bitWidth)];
+    const bitIndex = b % opts.bitWidth;
+    const hasBit =
+      bitIndex < 32 ? (value & (1 << bitIndex)) !== 0 : Math.floor(value / 2 ** bitIndex) % 2 !== 0;
+    if (hasBit) {
       buf[Math.floor(b / 8)] |= 1 << b % 8;
     }
   }
@@ -27,8 +31,8 @@ function encodeRunRepeated(value: number, count: number, opts: { bitWidth: numbe
   // This is encoded LSB to MSB, so we pick off the least
   // significant byte and shift to get the next one.
   for (let i = 0; i < buf.length; ++i) {
-    buf.writeUInt8(remainingValue & 0xff, i);
-    remainingValue = remainingValue >> 8;
+    buf.writeUInt8(remainingValue % 256, i);
+    remainingValue = Math.floor(remainingValue / 256);
   }
 
   return Buffer.concat([Buffer.from(varint.encode(count << 1)), buf]);
@@ -110,7 +114,7 @@ function remainingBytes(cursor: Cursor) {
 }
 
 function assertValidBitWidth(bitWidth: number) {
-  if (!Number.isInteger(bitWidth) || bitWidth < 0 || bitWidth > 32) {
+  if (!Number.isInteger(bitWidth) || bitWidth < 0 || bitWidth > 64) {
     throw new Error('invalid RLE bit width');
   }
 }
@@ -139,7 +143,7 @@ function decodeRunBitpacked(cursor: Cursor, count: number, opts: { bitWidth: num
   const values = new Array(outputCount).fill(0);
   for (let b = 0; b < opts.bitWidth * outputCount; ++b) {
     if (cursor.buffer[cursor.offset + Math.floor(b / 8)] & (1 << b % 8)) {
-      values[Math.floor(b / opts.bitWidth)] |= 1 << b % opts.bitWidth;
+      values[Math.floor(b / opts.bitWidth)] += 2 ** (b % opts.bitWidth);
     }
   }
 
@@ -162,7 +166,7 @@ function decodeRunRepeated(cursor: Cursor, count: number, opts: { bitWidth: numb
     const byte = cursor.buffer[cursor.offset];
     // Bytes are stored LSB to MSB, so we need to shift
     // each new byte appropriately.
-    value += byte << (i * 8);
+    value += byte * 2 ** (i * 8);
     cursor.offset += 1;
   }
 

@@ -2,6 +2,7 @@
 const chai = require('chai');
 const assert = chai.assert;
 const parquet_codec_rle = require('../lib/codec/rle');
+const parquet_codec_plain_dictionary = require('../lib/codec/plain_dictionary');
 const varint = require('varint');
 
 describe('ParquetCodec::RLE', function () {
@@ -146,6 +147,53 @@ describe('ParquetCodec::RLE', function () {
           { disableEnvelope: true, bitWidth: 1 }
         ),
       /bit-packed run/
+    );
+  });
+
+  it('should round-trip wide repeated runs written for INT64 columns', function () {
+    const input = [1, 1, 1, 1, 1, 1, 1, 1];
+    const encoded = parquet_codec_rle.encodeValues('INT64', input.slice(), {
+      bitWidth: 64,
+      disableEnvelope: true,
+    });
+
+    const decoded = parquet_codec_rle.decodeValues(
+      'INT64',
+      { buffer: encoded, offset: 0 },
+      input.length,
+      { disableEnvelope: true, bitWidth: 64 }
+    );
+
+    assert.deepEqual(decoded, input);
+  });
+
+  it('should round-trip wide bit-packed runs written for INT64 columns', function () {
+    const input = [0, 1, 2, 3, 4, 5, 6, 7];
+    const encoded = parquet_codec_rle.encodeValues('INT64', input.slice(), {
+      bitWidth: 64,
+      disableEnvelope: true,
+    });
+
+    const decoded = parquet_codec_rle.decodeValues(
+      'INT64',
+      { buffer: encoded, offset: 0 },
+      input.length,
+      { disableEnvelope: true, bitWidth: 64 }
+    );
+
+    assert.deepEqual(decoded, input);
+  });
+
+  it('should reject dictionary bit widths above 32', function () {
+    assert.throws(
+      () =>
+        parquet_codec_plain_dictionary.decodeValues(
+          'INT32',
+          { buffer: Buffer.from([33]), offset: 0 },
+          1,
+          { bitWidth: 0 }
+        ),
+      /invalid dictionary bit width/
     );
   });
 });

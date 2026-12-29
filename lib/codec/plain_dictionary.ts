@@ -6,6 +6,9 @@ export const decodeValues = function (type: string, cursor: Cursor, count: numbe
     throw new Error('truncated dictionary bit width');
   }
   const bitWidth = cursor.buffer.readUInt8(cursor.offset);
+  if (bitWidth > 32) {
+    throw new Error('invalid dictionary bit width');
+  }
   cursor.offset += 1;
   return rle.decodeValues(type, cursor, count, Object.assign({}, opts, { disableEnvelope: true, bitWidth }));
 };
