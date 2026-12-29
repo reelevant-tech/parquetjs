@@ -7,7 +7,7 @@
 import snappy from 'snappyjs';
 import varint from 'varint';
 import * as brotli from './brotli.js';
-import { inflate as pako_zstd_inflate, deflate as pako_zstd_deflate } from 'pako';
+import { inflate as pako_zstd_inflate, deflate as pako_zstd_deflate, Inflate as PakoInflate } from 'pako';
 
 type PARQUET_COMPRESSION_METHODS = Record<
   string,
@@ -144,8 +144,33 @@ async function inflate_brotli(value: Uint8Array, maxOutputLength?: number) {
   return buffer_from_result(await brotli.inflate(value, maxOutputLength));
 }
 
-async function inflate_zstd(value: Uint8Array) {
-  return buffer_from_result(pako_zstd_inflate(value));
+async function inflate_zstd(value: Uint8Array, maxOutputLength?: number) {
+  if (maxOutputLength === undefined) {
+    return buffer_from_result(pako_zstd_inflate(value));
+  }
+
+  const inflater = new PakoInflate();
+  const chunks: Uint8Array[] = [];
+  let outputLength = 0;
+  inflater.onData = (chunk) => {
+    outputLength += chunk.byteLength;
+    if (outputLength > maxOutputLength) {
+      throw new Error('decompressed page size exceeds page metadata');
+    }
+    chunks.push(chunk);
+  };
+  inflater.push(value, true);
+  if (inflater.err) {
+    throw new Error(inflater.msg);
+  }
+
+  const output = new Uint8Array(outputLength);
+  let offset = 0;
+  for (const chunk of chunks) {
+    output.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return buffer_from_result(output);
 }
 
 function buffer_from_result(result: ArrayBuffer | Buffer | Uint8Array): Buffer {
