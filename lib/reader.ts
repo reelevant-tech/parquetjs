@@ -925,7 +925,7 @@ function validatePageHeader(header: parquet_thrift.PageHeader, cursor: Cursor, o
   }
 }
 
-function validatePageValueCount(value: unknown, opts: Options) {
+function validatePageValueCount(value: unknown, opts: Options, enforceColumnCount = true) {
   const valueCount = assertSafeNonNegativeInteger(value, 'page value count');
   const maxPageValues = opts.maxPageValues || DEFAULT_MAX_PAGE_VALUES;
 
@@ -933,7 +933,7 @@ function validatePageValueCount(value: unknown, opts: Options) {
     throw new Error('page value count exceeds reader limit');
   }
 
-  if (opts.num_values !== undefined && valueCount > opts.num_values) {
+  if (enforceColumnCount && opts.num_values !== undefined && valueCount > opts.num_values) {
     throw new Error('page value count exceeds column value count');
   }
   return valueCount;
@@ -1051,7 +1051,7 @@ async function decodeDictionaryPage(cursor: Cursor, header: parquet_thrift.PageH
   cursor.offset = cursorEnd;
 
   const compressed = !!(opts.compression && opts.compression !== 'UNCOMPRESSED');
-  const valueCount = validatePageValueCount(header.dictionary_page_header!.num_values, opts);
+  const valueCount = validatePageValueCount(header.dictionary_page_header!.num_values, opts, false);
 
   if (compressed) {
     const valuesBuf = await parquet_compression.inflate(

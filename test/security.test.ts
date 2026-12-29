@@ -30,6 +30,17 @@ function dataPageBuffer(compressedPageSize: number, uncompressedPageSize: number
   return parquet_util.serializeThrift(pageHeader);
 }
 
+function dictionaryPageBuffer(numValues: number) {
+  const pageHeader = new parquet_thrift.PageHeader();
+  pageHeader.type = parquet_thrift.PageType.DICTIONARY_PAGE;
+  pageHeader.compressed_page_size = numValues * 4;
+  pageHeader.uncompressed_page_size = numValues * 4;
+  pageHeader.dictionary_page_header = new parquet_thrift.DictionaryPageHeader();
+  pageHeader.dictionary_page_header.num_values = numValues;
+  pageHeader.dictionary_page_header.encoding = parquet_thrift.Encoding.PLAIN;
+  return parquet_util.serializeThrift(pageHeader);
+}
+
 function pageDecoder() {
   return Object.create(parquet.ParquetReader.prototype) as parquet.ParquetReader;
 }
@@ -93,6 +104,23 @@ describe('security regressions', function () {
       pageDecoder().decodePages(dataPageBuffer(0, 0, 2), { typeLength: 0, bitWidth: 0, num_values: 1 }),
       /page value count exceeds column value count/
     );
+  });
+
+  it('accepts dictionary entries not referenced by the column values', async function () {
+    const values = Buffer.alloc(8);
+    values.writeInt32LE(10, 0);
+    values.writeInt32LE(20, 4);
+    const page = Buffer.concat([dictionaryPageBuffer(2), values]);
+
+    const result = await pageDecoder().decodePages(page, {
+      typeLength: 0,
+      bitWidth: 0,
+      compression: 'UNCOMPRESSED',
+      num_values: 1,
+      column: { primitiveType: 'INT32', encoding: 'PLAIN' } as any,
+    });
+
+    assert.deepEqual(result.values, []);
   });
 
   it('rejects a gzip page that expands beyond its declared uncompressed size', async function () {
