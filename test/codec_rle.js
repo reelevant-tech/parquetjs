@@ -2,6 +2,7 @@
 const chai = require('chai');
 const assert = chai.assert;
 const parquet_codec_rle = require('../lib/codec/rle');
+const varint = require('varint');
 
 describe('ParquetCodec::RLE', function () {
   it('should encode bitpacked values', function () {
@@ -116,5 +117,35 @@ describe('ParquetCodec::RLE', function () {
     );
 
     assert.deepEqual(vals, [0, 1, 2, 3, 4, 5, 6, 7, 4, 4, 4, 4, 4, 4, 4, 4, 0, 1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it('should clamp a repeated run larger than the requested count', function () {
+    const header = Buffer.from(varint.encode(2_000_000_000));
+    const buf = Buffer.concat([header, Buffer.from([1])]);
+
+    const vals = parquet_codec_rle.decodeValues(
+      'INT32',
+      { buffer: buf, offset: 0 },
+      8,
+      { disableEnvelope: true, bitWidth: 1 }
+    );
+
+    assert.deepEqual(vals, [1, 1, 1, 1, 1, 1, 1, 1]);
+  });
+
+  it('should reject a bit-packed run whose encoded bytes are missing', function () {
+    const header = Buffer.from(varint.encode(1_000_000_001));
+    const buf = Buffer.concat([header, Buffer.from([0])]);
+
+    assert.throws(
+      () =>
+        parquet_codec_rle.decodeValues(
+          'INT32',
+          { buffer: buf, offset: 0 },
+          8,
+          { disableEnvelope: true, bitWidth: 1 }
+        ),
+      /bit-packed run/
+    );
   });
 });

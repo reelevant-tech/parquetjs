@@ -5,6 +5,7 @@
 // 3. Test the files
 'use strict';
 import snappy from 'snappyjs';
+import varint from 'varint';
 import * as brotli from './brotli.js';
 import { inflate as pako_zstd_inflate, deflate as pako_zstd_deflate } from 'pako';
 
@@ -12,7 +13,7 @@ type PARQUET_COMPRESSION_METHODS = Record<
   string,
   {
     deflate: (value: any) => Buffer | Promise<Buffer>;
-    inflate: (value: any) => Buffer | Promise<Buffer>;
+    inflate: (value: any, maxOutputLength?: number) => Buffer | Promise<Buffer>;
   }
 >;
 // LZO compression is disabled. See: https://github.com/LibertyDSNP/parquetjs/issues/18
@@ -76,31 +77,71 @@ async function deflate_zstd(value: Uint8Array) {
 /**
  * Inflate a value using compression method `method`
  */
-export async function inflate(method: string, value: unknown): Promise<Buffer> {
+export async function inflate(method: string, value: unknown, maxOutputLength?: number): Promise<Buffer> {
   if (!(method in PARQUET_COMPRESSION_METHODS)) {
     throw new Error('invalid compression method: ' + method);
   }
 
-  return await PARQUET_COMPRESSION_METHODS[method].inflate(value);
+  if (maxOutputLength !== undefined && (!Number.isSafeInteger(maxOutputLength) || maxOutputLength < 0)) {
+    throw new Error('invalid maximum output length');
+  }
+
+  const result = await PARQUET_COMPRESSION_METHODS[method].inflate(value, maxOutputLength);
+  if (maxOutputLength !== undefined && result.length !== maxOutputLength) {
+    throw new Error('decompressed page size does not match page metadata');
+  }
+  return result;
 }
 
 async function inflate_identity(value: ArrayBuffer | Buffer | Uint8Array): Promise<Buffer> {
   return buffer_from_result(value);
 }
 
-async function inflate_gzip(value: ArrayBuffer | string) {
+async function inflate_gzip(value: ArrayBuffer | string, maxOutputLength?: number) {
   const ds = new DecompressionStream('gzip');
   const pipedDs = new Response(value).body?.pipeThrough(ds);
-  return buffer_from_result(await new Response(pipedDs).arrayBuffer());
+  if (!pipedDs) {
+    throw new Error('gzip decompression stream unavailable');
+  }
+
+  const reader = pipedDs.getReader();
+  const chunks: Uint8Array[] = [];
+  let outputLength = 0;
+  while (true) {
+    const { done, value: chunk } = await reader.read();
+    if (done) break;
+    outputLength += chunk.byteLength;
+    if (maxOutputLength !== undefined && outputLength > maxOutputLength) {
+      await reader.cancel();
+      throw new Error('decompressed page size exceeds page metadata');
+    }
+    chunks.push(chunk);
+  }
+
+  const output = new Uint8Array(outputLength);
+  let offset = 0;
+  for (const chunk of chunks) {
+    output.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return buffer_from_result(output);
 }
 
-function inflate_snappy(value: ArrayBuffer | Buffer | Uint8Array) {
+function inflate_snappy(value: ArrayBuffer | Buffer | Uint8Array, maxOutputLength?: number) {
+  if (maxOutputLength !== undefined) {
+    const compressedValue = buffer_from_result(value);
+    const uncompressedLength = varint.decode(compressedValue, 0);
+    if (!Number.isSafeInteger(uncompressedLength) || uncompressedLength > maxOutputLength) {
+      throw new Error('decompressed page size exceeds page metadata');
+    }
+  }
+
   const uncompressedValue = snappy.uncompress(value);
   return buffer_from_result(uncompressedValue);
 }
 
-async function inflate_brotli(value: Uint8Array) {
-  return buffer_from_result(await brotli.inflate(value));
+async function inflate_brotli(value: Uint8Array, maxOutputLength?: number) {
+  return buffer_from_result(await brotli.inflate(value, maxOutputLength));
 }
 
 async function inflate_zstd(value: Uint8Array) {

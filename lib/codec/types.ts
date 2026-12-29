@@ -23,6 +23,8 @@ export interface Options {
   precision?: number;
   scale?: number;
   treatInt96AsTimestamp?: boolean;
+  maxPageSize?: number;
+  maxPageValues?: number;
 }
 
 export interface Cursor {

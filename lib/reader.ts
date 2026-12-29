@@ -46,6 +46,9 @@ const PARQUET_VERSIONS = [1, 2];
 const PARQUET_RDLVL_TYPE = 'INT32';
 const PARQUET_RDLVL_ENCODING = 'RLE';
 
+const DEFAULT_MAX_PAGE_SIZE = 64 * 1024 * 1024;
+const DEFAULT_MAX_PAGE_VALUES = 1_000_000;
+
 /**
  * A parquet cursor is used to retrieve rows from a parquet file in order
  */
@@ -416,6 +419,9 @@ export class ParquetEnvelopeReader {
   id: number;
   fileSize: number | (() => Promise<number>);
   default_dictionary_size: number;
+  maxPageSize: number;
+  maxPageValues: number;
+  bufferReader?: BufferReader;
   metadata?: FileMetaDataExt;
   schema?: parquet_schema.ParquetSchema;
   treatInt96AsTimestamp?: boolean;
@@ -571,15 +577,33 @@ export class ParquetEnvelopeReader {
     this.close = closeFn;
     this.fileSize = fileSize;
     this.default_dictionary_size = options.default_dictionary_size || 10000000;
+    this.maxPageSize = options.maxPageSize || DEFAULT_MAX_PAGE_SIZE;
+    this.maxPageValues = options.maxPageValues || DEFAULT_MAX_PAGE_VALUES;
     this.metadata = metadata;
     this.treatInt96AsTimestamp = options.treatInt96AsTimestamp === true;
     if (options.maxLength || options.maxSpan || options.queueWait) {
-      const bufferReader = new BufferReader(this, options);
-      this.read = (offset, length) => bufferReader.read(offset, length);
+      this.bufferReader = new BufferReader(this, options);
     }
   }
 
-  read(offset: number, length: number, file?: string) {
+  async read(offset: number, length: number, file?: string) {
+    if (!file) {
+      if (typeof this.fileSize === 'function') {
+        this.fileSize = await this.fileSize();
+      }
+
+      if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length < 0) {
+        throw new Error('invalid read range');
+      }
+      if (offset > this.fileSize) {
+        throw new Error('read range exceeds file size');
+      }
+      length = Math.min(length, this.fileSize - offset);
+    }
+
+    if (this.bufferReader) {
+      return this.bufferReader.read(offset, length);
+    }
     return this.readFn(offset, length, file!);
   }
 
@@ -744,11 +768,20 @@ export class ParquetEnvelopeReader {
   }
 
   async readColumnChunk(schema: parquet_schema.ParquetSchema, colChunk: ColumnChunkExt, opts?: Options) {
+    if (typeof this.fileSize === 'function') {
+      this.fileSize = await this.fileSize();
+    }
+
     const metadata = colChunk.meta_data!;
     const field = schema.findField(metadata.path_in_schema);
     const type = parquet_util.getThriftEnum(parquet_thrift.Type, metadata.type);
 
     const compression = parquet_util.getThriftEnum(parquet_thrift.CompressionCodec, metadata.codec);
+
+    const columnValueCount = assertSafeNonNegativeInteger(metadata.num_values, 'column value count');
+    assertSafeNonNegativeInteger(metadata.total_uncompressed_size, 'column uncompressed size');
+    assertSafeNonNegativeInteger(metadata.total_compressed_size, 'column compressed size');
+    assertSafeNonNegativeInteger(metadata.data_page_offset, 'data page offset');
 
     const pagesOffset = +metadata.data_page_offset;
     let pagesSize = +metadata.total_compressed_size;
@@ -763,8 +796,10 @@ export class ParquetEnvelopeReader {
       dLevelMax: field.dLevelMax,
       compression: compression,
       column: field,
-      num_values: metadata.num_values,
+      num_values: columnValueCount,
       treatInt96AsTimestamp: this.treatInt96AsTimestamp,
+      maxPageSize: this.maxPageSize,
+      maxPageValues: this.maxPageValues,
     });
 
     // If this exists and is greater than zero then we need to have an offset
@@ -866,6 +901,44 @@ function decodeStatistics(statistics: parquet_thrift.Statistics, column: Parquet
   return statistics;
 }
 
+
+function assertSafeNonNegativeInteger(value: unknown, name: string): number {
+  const numberValue = Number(value);
+  if (!Number.isSafeInteger(numberValue) || numberValue < 0) {
+    throw new Error(`invalid ${name}`);
+  }
+  return numberValue;
+}
+
+function validatePageHeader(header: parquet_thrift.PageHeader, cursor: Cursor, opts: Options) {
+  assertSafeNonNegativeInteger(header.uncompressed_page_size, 'uncompressed page size');
+  const compressedPageSize = assertSafeNonNegativeInteger(header.compressed_page_size, 'compressed page size');
+  const maxPageSize = opts.maxPageSize || DEFAULT_MAX_PAGE_SIZE;
+
+  if (header.uncompressed_page_size > maxPageSize) {
+    throw new Error('uncompressed page size exceeds reader limit');
+  }
+
+  const bytesRemaining = (cursor.size ?? cursor.buffer.length) - cursor.offset;
+  if (compressedPageSize > bytesRemaining) {
+    throw new Error('compressed page size exceeds available page data');
+  }
+}
+
+function validatePageValueCount(value: unknown, opts: Options) {
+  const valueCount = assertSafeNonNegativeInteger(value, 'page value count');
+  const maxPageValues = opts.maxPageValues || DEFAULT_MAX_PAGE_VALUES;
+
+  if (valueCount > maxPageValues) {
+    throw new Error('page value count exceeds reader limit');
+  }
+
+  if (opts.num_values !== undefined && valueCount > opts.num_values) {
+    throw new Error('page value count exceeds column value count');
+  }
+  return valueCount;
+}
+
 async function decodePage(cursor: Cursor, opts: Options): Promise<PageData> {
   opts = opts || {};
   let page: PageData;
@@ -876,6 +949,7 @@ async function decodePage(cursor: Cursor, opts: Options): Promise<PageData> {
   cursor.offset += headerSize;
 
   const pageType = parquet_util.getThriftEnum(parquet_thrift.PageType, pageHeader.type);
+  validatePageHeader(pageHeader, cursor, opts);
 
   switch (pageType) {
     case 'DATA_PAGE':
@@ -929,7 +1003,11 @@ async function decodePages(buffer: Buffer, opts: Options) {
   };
 
   while (cursor.offset < cursor.size && (!opts.num_values || data.dlevels!.length < opts.num_values)) {
+    const offsetBeforePage = cursor.offset;
     const pageData: PageData = await decodePage(cursor, opts);
+    if (cursor.offset <= offsetBeforePage) {
+      throw new Error('page decoder made no forward progress');
+    }
 
     if (pageData.dictionary) {
       opts.dictionary = pageData.dictionary as number[];
@@ -972,10 +1050,14 @@ async function decodeDictionaryPage(cursor: Cursor, header: parquet_thrift.PageH
 
   cursor.offset = cursorEnd;
 
-  if (opts.compression && opts.compression !== 'UNCOMPRESSED') {
+  const compressed = !!(opts.compression && opts.compression !== 'UNCOMPRESSED');
+  const valueCount = validatePageValueCount(header.dictionary_page_header!.num_values, opts);
+
+  if (compressed) {
     const valuesBuf = await parquet_compression.inflate(
-      opts.compression,
-      dictCursor.buffer.subarray(dictCursor.offset, cursorEnd)
+      opts.compression!,
+      dictCursor.buffer.subarray(dictCursor.offset, cursorEnd),
+      header.uncompressed_page_size
     );
 
     dictCursor = {
@@ -985,13 +1067,7 @@ async function decodeDictionaryPage(cursor: Cursor, header: parquet_thrift.PageH
     };
   }
 
-  return decodeValues(
-    opts.column!.primitiveType!,
-    opts.column!.encoding!,
-    dictCursor,
-    header.dictionary_page_header!.num_values,
-    opts
-  );
+  return decodeValues(opts.column!.primitiveType!, opts.column!.encoding!, dictCursor, valueCount, opts);
 }
 
 async function decodeDataPage(cursor: Cursor, header: parquet_thrift.PageHeader, opts: Options) {
@@ -999,14 +1075,16 @@ async function decodeDataPage(cursor: Cursor, header: parquet_thrift.PageHeader,
 
   const dataPageHeader = header.data_page_header!;
 
-  const valueCount = dataPageHeader.num_values;
+  const compressed = !!(opts.compression && opts.compression !== 'UNCOMPRESSED');
+  const valueCount = validatePageValueCount(dataPageHeader.num_values, opts);
   const valueEncoding = parquet_util.getThriftEnum(parquet_thrift.Encoding, dataPageHeader.encoding);
 
   let valuesBufCursor = cursor;
-  if (opts.compression && opts.compression !== 'UNCOMPRESSED') {
+  if (compressed) {
     const valuesBuf = await parquet_compression.inflate(
-      opts.compression,
-      cursor.buffer.subarray(cursor.offset, cursorEnd)
+      opts.compression!,
+      cursor.buffer.subarray(cursor.offset, cursorEnd),
+      header.uncompressed_page_size
     );
 
     valuesBufCursor = {
@@ -1074,8 +1152,25 @@ async function decodeDataPageV2(cursor: Cursor, header: parquet_thrift.PageHeade
   const cursorEnd = cursor.offset + header.compressed_page_size;
   const dataPageHeaderV2 = header.data_page_header_v2!;
 
-  const valueCount = dataPageHeaderV2.num_values;
-  const valueCountNonNull = valueCount - dataPageHeaderV2.num_nulls;
+  const valueCount = validatePageValueCount(dataPageHeaderV2.num_values, opts);
+  const numNulls = assertSafeNonNegativeInteger(dataPageHeaderV2.num_nulls, 'page null count');
+  assertSafeNonNegativeInteger(dataPageHeaderV2.num_rows, 'page row count');
+  const repetitionLevelsByteLength = assertSafeNonNegativeInteger(
+    dataPageHeaderV2.repetition_levels_byte_length,
+    'repetition levels byte length'
+  );
+  const definitionLevelsByteLength = assertSafeNonNegativeInteger(
+    dataPageHeaderV2.definition_levels_byte_length,
+    'definition levels byte length'
+  );
+  const levelsByteLength = repetitionLevelsByteLength + definitionLevelsByteLength;
+  if (levelsByteLength > header.uncompressed_page_size || levelsByteLength > header.compressed_page_size) {
+    throw new Error('page level byte lengths exceed page size');
+  }
+  if (numNulls > valueCount) {
+    throw new Error('page null count exceeds page value count');
+  }
+  const valueCountNonNull = valueCount - numNulls;
   const valueEncoding = parquet_util.getThriftEnum(parquet_thrift.Encoding, dataPageHeaderV2.encoding);
 
   /* read repetition levels */
@@ -1106,7 +1201,8 @@ async function decodeDataPageV2(cursor: Cursor, header: parquet_thrift.PageHeade
   if (dataPageHeaderV2.is_compressed) {
     const valuesBuf = await parquet_compression.inflate(
       opts.compression!,
-      cursor.buffer.subarray(cursor.offset, cursorEnd)
+      cursor.buffer.subarray(cursor.offset, cursorEnd),
+      header.uncompressed_page_size - levelsByteLength
     );
 
     valuesBufCursor = {
@@ -1123,6 +1219,8 @@ async function decodeDataPageV2(cursor: Cursor, header: parquet_thrift.PageHeade
     treatInt96AsTimestamp: opts.treatInt96AsTimestamp,
     ...opts.column!,
   });
+
+  cursor.offset = cursorEnd;
 
   return {
     dlevels: dLevels,

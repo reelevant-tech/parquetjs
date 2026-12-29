@@ -20,4 +20,34 @@ describe('compression', function () {
     sinon.assert.notCalled(gzipSyncSpy);
     sinon.assert.notCalled(gunzipSyncSpy);
   });
+
+  it('enforces the declared output size while inflating', async function () {
+    const input = Buffer.from('compressible parquet data '.repeat(100));
+    const compressed = await deflate('GZIP', input);
+
+    assert.deepEqual(await inflate('GZIP', compressed, input.length), input);
+
+    let error: unknown;
+    try {
+      await inflate('GZIP', compressed, input.length - 1);
+    } catch (e) {
+      error = e;
+    }
+    assert.instanceOf(error, Error);
+    assert.match((error as Error).message, /decompressed page size exceeds page metadata/);
+  });
+
+  it('rejects a snappy payload whose declared output exceeds the page size', async function () {
+    const input = Buffer.from('compressible parquet data '.repeat(100));
+    const compressed = await deflate('SNAPPY', input);
+
+    let error: unknown;
+    try {
+      await inflate('SNAPPY', compressed, input.length - 1);
+    } catch (e) {
+      error = e;
+    }
+    assert.instanceOf(error, Error);
+    assert.match((error as Error).message, /decompressed page size/);
+  });
 });

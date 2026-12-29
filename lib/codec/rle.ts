@@ -105,26 +105,59 @@ export const encodeValues = function (
   return envelope;
 };
 
-function decodeRunBitpacked(cursor: Cursor, count: number, opts: { bitWidth: number }) {
-  if (count % 8 !== 0) {
-    throw new Error('must be a multiple of 8');
+function remainingBytes(cursor: Cursor) {
+  return cursor.buffer.length - cursor.offset;
+}
+
+function assertValidBitWidth(bitWidth: number) {
+  if (!Number.isInteger(bitWidth) || bitWidth < 0 || bitWidth > 32) {
+    throw new Error('invalid RLE bit width');
+  }
+}
+
+function decodeRunBitpacked(cursor: Cursor, count: number, opts: { bitWidth: number }, outputCount = count) {
+  if (!Number.isSafeInteger(count) || count < 0 || count % 8 !== 0) {
+    throw new Error('invalid bit-packed run length');
   }
 
-  const values = new Array(count).fill(0);
-  for (let b = 0; b < opts.bitWidth * count; ++b) {
+  outputCount = Math.min(count, outputCount);
+  const paddedOutputCount = Math.ceil(outputCount / 8) * 8;
+  const fullByteCount = opts.bitWidth * (count / 8);
+  const requiredByteCount = Math.ceil((opts.bitWidth * outputCount) / 8);
+  const bytesRemaining = remainingBytes(cursor);
+
+  let byteCount;
+  if (Number.isSafeInteger(fullByteCount) && fullByteCount <= bytesRemaining) {
+    byteCount = fullByteCount;
+  } else if (count <= paddedOutputCount && requiredByteCount <= bytesRemaining) {
+    // Some writers omit the zero-valued padding bits at the end of a page.
+    byteCount = requiredByteCount;
+  } else {
+    throw new Error('truncated bit-packed run');
+  }
+
+  const values = new Array(outputCount).fill(0);
+  for (let b = 0; b < opts.bitWidth * outputCount; ++b) {
     if (cursor.buffer[cursor.offset + Math.floor(b / 8)] & (1 << b % 8)) {
       values[Math.floor(b / opts.bitWidth)] |= 1 << b % opts.bitWidth;
     }
   }
 
-  cursor.offset += opts.bitWidth * (count / 8);
+  cursor.offset += byteCount;
   return values;
 }
 
-function decodeRunRepeated(cursor: Cursor, count: number, opts: { bitWidth: number }) {
-  const bytesNeededForFixedBitWidth = Math.ceil(opts.bitWidth / 8);
-  let value = 0;
+function decodeRunRepeated(cursor: Cursor, count: number, opts: { bitWidth: number }, outputCount = count) {
+  if (!Number.isSafeInteger(count) || count < 0) {
+    throw new Error('invalid repeated run length');
+  }
 
+  const bytesNeededForFixedBitWidth = Math.ceil(opts.bitWidth / 8);
+  if (bytesNeededForFixedBitWidth > remainingBytes(cursor)) {
+    throw new Error('truncated repeated run');
+  }
+
+  let value = 0;
   for (let i = 0; i < bytesNeededForFixedBitWidth; ++i) {
     const byte = cursor.buffer[cursor.offset];
     // Bytes are stored LSB to MSB, so we need to shift
@@ -133,7 +166,7 @@ function decodeRunRepeated(cursor: Cursor, count: number, opts: { bitWidth: numb
     cursor.offset += 1;
   }
 
-  return new Array(count).fill(value);
+  return new Array(Math.min(count, outputCount)).fill(value);
 }
 
 export const decodeValues = function (
@@ -145,28 +178,46 @@ export const decodeValues = function (
   if (!('bitWidth' in opts)) {
     throw new Error('bitWidth is required');
   }
+  assertValidBitWidth(opts.bitWidth);
+
+  if (!Number.isSafeInteger(count) || count < 0) {
+    throw new Error('invalid RLE value count');
+  }
 
   if (!opts.disableEnvelope) {
+    if (remainingBytes(cursor) < 4) {
+      throw new Error('truncated RLE envelope');
+    }
     cursor.offset += 4;
   }
 
-  let values = [];
+  const values = [];
   let res;
 
   while (values.length < count) {
+    if (remainingBytes(cursor) === 0) {
+      throw new Error('truncated RLE encoding');
+    }
+
     const header = varint.decode(cursor.buffer, cursor.offset);
+    if (!Number.isSafeInteger(header) || header < 0) {
+      throw new Error('invalid RLE run header');
+    }
     cursor.offset += varint.encodingLength(header);
-    if (header & 1) {
-      res = decodeRunBitpacked(cursor, (header >> 1) * 8, opts);
+
+    const outputCount = count - values.length;
+    const bitpacked = header % 2 === 1;
+    const runLength = (header - (bitpacked ? 1 : 0)) / 2;
+    if (bitpacked) {
+      res = decodeRunBitpacked(cursor, runLength * 8, opts, outputCount);
     } else {
-      res = decodeRunRepeated(cursor, header >> 1, opts);
+      res = decodeRunRepeated(cursor, runLength, opts, outputCount);
     }
 
     for (let i = 0; i < res.length; i++) {
       values.push(res[i]);
     }
   }
-  values = values.slice(0, count);
 
   if (values.length !== count) {
     throw new Error('invalid RLE encoding');

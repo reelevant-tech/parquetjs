@@ -78,7 +78,7 @@ export async function compress(input: Uint8Array): Promise<Uint8Array> {
   return mergeUint8Arrays(outputs, outputLength);
 }
 
-export async function inflate(input: Uint8Array): Promise<Uint8Array> {
+export async function inflate(input: Uint8Array, maxOutputLength?: number): Promise<Uint8Array> {
   // Get a stream for your input:
   const inputStream = new ReadableStream({
     start(controller) {
@@ -119,8 +119,11 @@ export async function inflate(input: Uint8Array): Promise<Uint8Array> {
   let outputLength = 0;
   const outputStream = new WritableStream<Uint8Array>({
     write(chunk) {
-      outputs.push(chunk);
       outputLength += chunk.length;
+      if (maxOutputLength !== undefined && outputLength > maxOutputLength) {
+        throw new Error('decompressed page size exceeds page metadata');
+      }
+      outputs.push(chunk);
     },
   });
 

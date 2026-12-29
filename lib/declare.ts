@@ -224,6 +224,8 @@ export interface BufferReaderOptions {
   cache?: boolean;
   rawStatistics?: boolean;
   treatInt96AsTimestamp?: boolean; // Default to false for backward compatibility
+  maxPageSize?: number;
+  maxPageValues?: number;
 }
 
 export interface WriterOptions {
