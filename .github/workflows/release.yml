@@ -10,10 +10,10 @@ jobs:
       id-token: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Use Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version-file: .nvmrc
           registry-url: 'https://registry.npmjs.org'
@@ -22,7 +22,14 @@ jobs:
         run: npm ci
 
       - name: Version ⬆️
-        run: npm version ${{ github.event.release.tag_name }} --no-git-tag-version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "Invalid release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          npm version "$RELEASE_TAG" --no-git-tag-version
 
       - name: Build 📦
         run: npm run prepublishOnly
