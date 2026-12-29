@@ -109,7 +109,7 @@ async function inflate_identity(value: ArrayBuffer | Buffer | Uint8Array): Promi
 }
 
 async function inflate_gzip(value: Buffer | ArrayBuffer | string, maxOutputLength?: number): Promise<Buffer> {
-  const options = maxOutputLength === undefined ? {} : { maxOutputLength };
+  const options = maxOutputLength === undefined ? {} : { maxOutputLength: Math.max(maxOutputLength, 1) };
   return new Promise((resolve, reject) => {
     zlib.gunzip(value, options, (err, result) => {
       if (err) reject(err);
@@ -132,12 +132,12 @@ function inflate_snappy(value: ArrayBuffer | Buffer | Uint8Array, maxOutputLengt
 }
 
 async function inflate_brotli(value: Uint8Array, maxOutputLength?: number) {
-  const options = maxOutputLength === undefined ? {} : { maxOutputLength };
+  const options = maxOutputLength === undefined ? {} : { maxOutputLength: Math.max(maxOutputLength, 1) };
   return zlib.brotliDecompressSync(value, options);
 }
 
 async function inflate_zstd(value: Uint8Array, maxOutputLength?: number) {
-  const options = maxOutputLength === undefined ? {} : { maxOutputLength };
+  const options = maxOutputLength === undefined ? {} : { maxOutputLength: Math.max(maxOutputLength, 1) };
   return zlib.zstdDecompressSync(value, options);
 }
 
