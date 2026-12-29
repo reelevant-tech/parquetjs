@@ -89,6 +89,7 @@ export async function inflate(input: Uint8Array, maxOutputLength?: number): Prom
 
   const brotli = await brotliPromise;
   const decompressStream = new brotli.DecompressStream();
+  let producedLength = 0;
   const decompressionStream = new TransformStream({
     transform(chunk, controller) {
       let resultCode;
@@ -100,6 +101,10 @@ export async function inflate(input: Uint8Array, maxOutputLength?: number): Prom
       do {
         const inputChunk = chunk.slice(inputOffset);
         const result = decompressStream.decompress(inputChunk, OUTPUT_SIZE);
+        producedLength += result.buf.length;
+        if (maxOutputLength !== undefined && producedLength > maxOutputLength) {
+          throw new Error('decompressed page size exceeds page metadata');
+        }
         controller.enqueue(result.buf);
         resultCode = result.code;
         inputOffset += result.input_offset;
